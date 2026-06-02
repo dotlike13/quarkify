@@ -160,6 +160,35 @@ function parseJSFields(body) {
   return fields;
 }
 
+// ─── Go struct/interface 필드 파서 (Go Struct Field & Interface Method Parser) ───
+function parseGoStructFields(body) {
+  const fields = [];
+  const lines = body.split('\n');
+  for (const raw of lines) {
+    let l = raw.replace(/\/\/.*/g, '');
+    l = l.replace(/`[^`]*`/g, '').trim(); // strip struct tags
+    if (!l || l === '{' || l === '}') continue;
+    let m;
+    // interface method signature: Name(args) ret
+    if ((m = l.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*(.*)$/))) {
+      const ret = m[3].trim();
+      fields.push({ name: m[1], type: `func(${m[2].trim()})${ret ? ' ' + ret : ''}` });
+      continue;
+    }
+    // struct field(s): Name Type   |   Name1, Name2 Type
+    if ((m = l.match(/^([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s+(.+)$/))) {
+      const names = m[1].split(',').map(s => s.trim());
+      for (const nm of names) fields.push({ name: nm, type: m[2].trim() });
+      continue;
+    }
+    // embedded type / interface embedding: *pkg.Type
+    if ((m = l.match(/^(\*?[A-Za-z_][A-Za-z0-9_.]*)$/))) {
+      fields.push({ name: m[1].replace(/[*.]/g, '_'), type: m[1] });
+    }
+  }
+  return fields;
+}
+
 // ─── Zig 식 분해 (Decompose Zig Expression) ───
 function decomposeZigExpr(expr) {
   const e = expr.trim();
@@ -195,7 +224,7 @@ class CStyleStmtParser {
   constructor(text, dialect = 'zig') {
     this.t = text;
     this.p = 0;
-    this.dialect = dialect; // 'zig' | 'msl'
+    this.dialect = dialect; // 'zig' | 'msl' | 'go'
   }
 
   eof() { return this.p >= this.t.length; }
@@ -327,11 +356,16 @@ class CStyleStmtParser {
       if (this.matchKeyword('defer'))    return this.parseDeferLike('defer');
       if (this.matchKeyword('errdefer')) return this.parseDeferLike('errdefer');
     }
+    if (this.dialect === 'go') {
+      if (this.matchKeyword('select')) return this.parseSelect();
+      if (this.matchKeyword('defer'))  return this.parseDeferLike('defer');
+      if (this.matchKeyword('go'))     return this.parseDeferLike('go');
+    }
     return this.parseGeneric();
   }
 
   parseIf() {
-    const cond = (this.readBalancedParens() || '').trim();
+    const cond = this.dialect === 'go' ? this.readGoHeader() : (this.readBalancedParens() || '').trim();
     const capture = this.tryReadCapture();
     const thenBody = this.readBody();
     const elseBranches = [];
@@ -341,7 +375,7 @@ class CStyleStmtParser {
       const elseCap = this.tryReadCapture();
       this.skipWsComments();
       if (this.matchKeyword('if')) {
-        const c = (this.readBalancedParens() || '').trim();
+        const c = this.dialect === 'go' ? this.readGoHeader() : (this.readBalancedParens() || '').trim();
         const cap2 = this.tryReadCapture();
         const b = this.readBody();
         elseBranches.push({ cond: c, capture: cap2 || elseCap, body: b });
@@ -371,7 +405,7 @@ class CStyleStmtParser {
   }
 
   parseFor() {
-    const range = (this.readBalancedParens() || '').trim();
+    const range = this.dialect === 'go' ? this.readGoHeader() : (this.readBalancedParens() || '').trim();
     const capture = this.tryReadCapture();
     const body = this.readBody();
     return { kind: 'for', range, capture, body };
@@ -420,15 +454,56 @@ class CStyleStmtParser {
         this.p++;
         return { kind: 'return', val };
       }
+      if (c === '\n' && depth === 0 && this.dialect === 'go') {
+        const val = this.t.substring(start, this.p).trim();
+        if (!/[,([{+\-*/%&|^<>=.!?:]$/.test(val)) {
+          this.p++;
+          return { kind: 'return', val };
+        }
+      }
       this.p++;
     }
     return { kind: 'return', val: this.t.substring(start, this.p).trim() };
   }
 
   parseSwitch() {
-    const expr = (this.readBalancedParens() || '').trim();
+    const expr = this.dialect === 'go' ? this.readGoHeader() : (this.readBalancedParens() || '').trim();
     const body = this.readBody();
     return { kind: 'switch', expr, body };
+  }
+
+  // Go select {} — channel multiplex, mapped onto the switch node shape
+  parseSelect() {
+    const body = this.readBody();
+    return { kind: 'switch', expr: 'select', body };
+  }
+
+  // Go control-flow header: read up to the body-opening '{' at paren/bracket depth 0
+  readGoHeader() {
+    this.skipWsComments();
+    const start = this.p;
+    let depth = 0;
+    while (!this.eof()) {
+      if (this.t.substring(this.p, this.p + 2) === '//') {
+        while (!this.eof() && this.peek() !== '\n') this.p++;
+        continue;
+      }
+      const c = this.peek();
+      if (c === '"' || c === "'" || c === '`') {
+        const q = c; this.p++;
+        while (!this.eof() && this.peek() !== q) {
+          if (q !== '`' && this.peek() === '\\' && !this.eof()) this.p++;
+          this.p++;
+        }
+        if (!this.eof()) this.p++;
+        continue;
+      }
+      if (c === '(' || c === '[') { depth++; this.p++; continue; }
+      if (c === ')' || c === ']') { depth--; this.p++; continue; }
+      if (c === '{' && depth === 0) break;
+      this.p++;
+    }
+    return this.t.substring(start, this.p).trim();
   }
 
   parseTry() {
@@ -495,6 +570,12 @@ class CStyleStmtParser {
         if (!this.eof()) this.p++;
         continue;
       }
+      if (c === '`' && this.dialect === 'go') {
+        this.p++;
+        while (!this.eof() && this.peek() !== '`') this.p++;
+        if (!this.eof()) this.p++;
+        continue;
+      }
       if (c === '(' || c === '[' || c === '{') { depth++; this.p++; continue; }
       if (c === ')' || c === ']' || c === '}') {
         if (depth === 0) {
@@ -507,6 +588,14 @@ class CStyleStmtParser {
         const txt = this.t.substring(start, this.p).trim();
         this.p++;
         return txt ? { kind: 'stmt', text: txt } : null;
+      }
+      // Go: newlines terminate statements (unless the line ends on a continuation token)
+      if (c === '\n' && depth === 0 && this.dialect === 'go') {
+        const txt = this.t.substring(start, this.p).trim();
+        if (txt && !/[,([{+\-*/%&|^<>=.!?:]$/.test(txt)) {
+          this.p++;
+          return { kind: 'stmt', text: txt };
+        }
       }
       this.p++;
     }
@@ -857,9 +946,10 @@ class QuarkFolderEngine {
     this.quarkDir = path.join(outputDir, 'quark');
     this.mirrorDir = path.join(outputDir, '_mirror');
     this.axonDir = path.join(outputDir, '_axon');
-    this.mirrors = { by_kind: {}, by_role: {}, by_file: {}, by_depth: {}, by_perf_band: {} };
+    // null-prototype maps so keys like 'constructor'/'toString' (valid roles, kinds, or filenames) can't collide with Object.prototype
+    this.mirrors = { by_kind: Object.create(null), by_role: Object.create(null), by_file: Object.create(null), by_depth: Object.create(null), by_perf_band: Object.create(null) };
     this.axons = [];
-    this.byOpcodeSites = {};
+    this.byOpcodeSites = Object.create(null); // null-prototype: opcode names can't collide with Object.prototype keys
     this.perfEntries = 0;
   }
 
@@ -976,6 +1066,8 @@ class QuarkFolderEngine {
             fields = parseJavaFields(inner);
           } else if (ext === '.ts' || ext === '.js' || ext === '.tsx' || ext === '.jsx') {
             fields = parseJSFields(inner);
+          } else if (ext === '.go') {
+            fields = parseGoStructFields(inner);
           } else {
             fields = parseZigStructFields(inner);
           }
@@ -986,18 +1078,19 @@ class QuarkFolderEngine {
             if (f.default) mkdirSync(path.join(fDir, `default__${safeName(f.default).substring(0, 60)}`));
             else mkdirSync(path.join(fDir, `default__missing__uninit_hazard`));
           }
-          // RECURSE into the container body
-          if (/(?:^|\n)\s*(?:pub\s+)?(?:noinline\s+|inline\s+)?fn\s+[a-zA-Z0-9_]+\s*\(|(?:^|\n)\s*(?:pub\s+)?const\s+[a-zA-Z0-9_]+\s*=\s*(?:extern\s+|packed\s+)?(?:struct|union|enum)|(?:^|\n)\s*(?:template\s*<[^>]*>\s*)?(?:class|struct)\s+[a-zA-Z_]|\b(?:class|interface|enum|record)\s+[a-zA-Z0-9_]+|\b[a-zA-Z0-9_]+\s+[a-zA-Z0-9_]+\s*\([^;]*\{|\b(?:function)\b|=>/.test(inner)) {
+          // RECURSE into the container body (Go struct/interface bodies hold only fields/sigs — never recurse)
+          if (ext !== '.go' && /(?:^|\n)\s*(?:pub\s+)?(?:noinline\s+|inline\s+)?fn\s+[a-zA-Z0-9_]+\s*\(|(?:^|\n)\s*(?:pub\s+)?const\s+[a-zA-Z0-9_]+\s*=\s*(?:extern\s+|packed\s+)?(?:struct|union|enum)|(?:^|\n)\s*(?:template\s*<[^>]*>\s*)?(?:class|struct)\s+[a-zA-Z_]|\b(?:class|interface|enum|record)\s+[a-zA-Z0-9_]+|\b[a-zA-Z0-9_]+\s+[a-zA-Z0-9_]+\s*\([^;]*\{|\b(?:function)\b|=>/.test(inner)) {
             const innerLines = inner.split('\n');
             this.processCStyle(inner, innerLines, ext, symQuarkPath, relPath);
           }
         }
-      } else if (cur.kind === 'fn' && (ext === '.zig' || ext === '.java')) {
+      } else if ((cur.kind === 'fn' && (ext === '.zig' || ext === '.java' || ext === '.go')) ||
+                 (cur.kind === 'method' && ext === '.go')) {
         const open = body.indexOf('{');
         const close = body.lastIndexOf('}');
         if (open >= 0 && close > open) {
           const inner = body.substring(open + 1, close);
-          const parser = new CStyleStmtParser(inner, ext === '.zig' ? 'zig' : 'msl');
+          const parser = new CStyleStmtParser(inner, ext === '.zig' ? 'zig' : ext === '.go' ? 'go' : 'msl');
           const stmts = [];
           while (!parser.eof()) {
             parser.skipWsComments();
@@ -1088,6 +1181,21 @@ class QuarkFolderEngine {
           } else if ((m = line.match(/^\s*(?:export\s+)?(?:const|let|var)\s+([a-zA-Z0-9_]+)\s*=\s*(?:async\s+)?function\b/))) {
             name = m[1]; kind = 'fn'; role = guessRole(name);
           }
+        } else if (ext === '.go') {
+          const trimmed = line.trim();
+          if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*') || trimmed.length === 0 ||
+              trimmed.startsWith('package ') || trimmed.startsWith('import ')) {
+          } else if ((m = line.match(/^\s*func\s*\(\s*[a-zA-Z0-9_]*\s+\*?([a-zA-Z0-9_]+)\s*\)\s*([a-zA-Z0-9_]+)\s*(?:\[[^\]]*\])?\s*\(/))) {
+            name = `${m[1]}__${m[2]}`; kind = 'method'; role = guessRole(m[2]);
+          } else if ((m = line.match(/^\s*func\s+([a-zA-Z0-9_]+)\s*(?:\[[^\]]*\])?\s*\(/))) {
+            name = m[1]; kind = 'fn'; role = guessRole(name);
+          } else if ((m = line.match(/^\s*type\s+([a-zA-Z0-9_]+)\s+struct\b/))) {
+            name = m[1]; kind = 'struct'; role = 'type';
+          } else if ((m = line.match(/^\s*type\s+([a-zA-Z0-9_]+)\s+interface\b/))) {
+            name = m[1]; kind = 'interface'; role = 'type';
+          } else if ((m = line.match(/^\s*type\s+([a-zA-Z0-9_]+)\s*=?\s*\S/))) {
+            name = m[1]; kind = 'type_alias'; role = 'type';
+          }
         }
         if (name) {
           cur = { name, kind, role };
@@ -1097,6 +1205,7 @@ class QuarkFolderEngine {
           depth = openers - closers;
           openedOnce = openers > 0;
           if (cur.kind === 'var' && line.includes(';')) finishSymbol(i + 1);
+          else if (cur.kind === 'type_alias' && depth <= 0) finishSymbol(i + 1);
           else if (openedOnce && depth <= 0) finishSymbol(i + 1);
         }
       } else {
@@ -1604,7 +1713,7 @@ class QuarkFolderEngine {
   }
 
   buildAxons() {
-    const axonIndex = {};
+    const axonIndex = Object.create(null); // null-prototype: quark keys can't collide with Object.prototype keys
     for (const axon of this.axons) {
       const quarkKey = safeName(axon.quark);
       if (!axonIndex[quarkKey]) axonIndex[quarkKey] = [];

@@ -82,6 +82,7 @@ Once analysis completes, Quarkify physically creates three core folders, a D3 vi
 * **TypeScript & JavaScript** (`.ts`, `.js`, `.tsx`, `.jsx`) - *Supports arrow functions, classes, interfaces, async declarations, and class field properties.*
 * **Python** (`.py`) - *Supports runtime version auto-detection, decorator parsing, and indentation-based statement (try-except-finally, if, for) deconstruction.*
 * **Java** (`.java`) - *Supports Spring Boot annotations & advanced try-catch-finally block deconstruction.*
+* **Go** (`.go`) - *Supports receiver methods, struct fields & interface method signatures, and brace-based statement deconstruction (if/else, for-range, switch, select, defer, go).*
 * **Zig** (`.zig`)
 * **CUDA C++** (`.cu`, `.cuh`)
 * **C / C++** (`.cpp`, `.cc`, `.cxx`, `.h`, `.hpp`)

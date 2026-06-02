@@ -82,6 +82,7 @@ Quarkify는 대규모 상용 및 오픈소스 프로젝트에 적용하여 대�
 * **TypeScript & JavaScript** (`.ts`, `.js`, `.tsx`, `.jsx`) - *화살표 함수, 클래스/인터페이스, 비동기(async) 함수 및 클래스 내부 프로퍼티(필드) 파싱 지원*
 * **Python** (`.py`) - *실행 환경 버전 동적 수집, 데코레이터 분석, 들여쓰기 기반의 클래스/함수 및 try-except-finally 분해 지원*
 * **Java** (`.java`) - *Spring Boot 어노테이션 및 고급 try-catch 흐름 분해 지원*
+* **Go** (`.go`) - *리시버 메서드, struct 필드 및 interface 메서드 시그니처, 중괄호 기반 제어문 분해(if/else, for-range, switch, select, defer, go) 지원*
 * **Zig** (`.zig`)
 * **CUDA C++** (`.cu`, `.cuh`)
 * **C / C++** (`.cpp`, `.cc`, `.cxx`, `.h`, `.hpp`)
