@@ -617,6 +617,7 @@ function emitStmtNode(stmt, parentPath, idx) {
     case 'try': stmtName = `${prefix}__try`; break;
     case 'defer': stmtName = `${prefix}__defer`; break;
     case 'errdefer': stmtName = `${prefix}__errdefer`; break;
+    case 'go': stmtName = `${prefix}__go`; break;
     default: stmtName = `${prefix}__expr`; break;
   }
   const dir = path.join(parentPath, safeName(stmtName));
@@ -698,7 +699,7 @@ function emitStmtNode(stmt, parentPath, idx) {
     }
     return;
   }
-  if (stmt.kind === 'defer' || stmt.kind === 'errdefer') {
+  if (stmt.kind === 'defer' || stmt.kind === 'errdefer' || stmt.kind === 'go') {
     const bodyDir = path.join(dir, 'body');
     ensureDir(bodyDir);
     emitStmtList(stmt.body || [], bodyDir);
